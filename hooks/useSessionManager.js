@@ -9,7 +9,7 @@ import {
   b64ToUint8Array,
   stringToU8,
   u8ToString,
-} from "../pages/helpers/crypto-utils";
+} from "../pages/_helpers/crypto-utils";
 
 // debug helpers
 function u8ToHexPrefix(u8, len = 8) {
