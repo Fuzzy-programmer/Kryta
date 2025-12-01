@@ -1,8 +1,8 @@
-import { useState } from "react";
+// pages/register.js
+import { useState, useEffect } from "react";
 import toast from "react-hot-toast";
 import { FaEye, FaEyeSlash } from "react-icons/fa";
 import { useRouter } from "next/router";
-import crypto, { publicDecrypt } from "crypto";
 import useCrypto from "../hooks/useCrypto";
 
 export default function RegisterPage() {
@@ -13,28 +13,27 @@ export default function RegisterPage() {
   const [loading, setLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
-  const [myPublicKey, setMyPublicKey] = useState(null);
+  const [derivedKey, setDerivedKey] = useState("");
 
-  
-  // use to for hashing the usernname and send it as a key to encrypt the private key
-  const digestMessage = async (username) => {
-      // Encode string as Uint8Array
+  // initialize useCrypto hook with username and derivedKey (both may be empty initially)
+  const { isReady, generateIdentity } = useCrypto(username || "temp_user", derivedKey || "");
+
+  // compute derivedKey (sha256 hex of username) when username changes
+  useEffect(() => {
+    const compute = async () => {
+      if (!username) {
+        setDerivedKey("");
+        return;
+      }
       const encoder = new TextEncoder();
-      const encodedData = encoder.encode(username);
-
-      // Hash using SHA-256
-      const hashBuffer = await crypto.subtle.digest('SHA-256', encodedData);
-
-      // Convert buffer to hex string
+      const data = encoder.encode(username.trim());
+      const hashBuffer = await crypto.subtle.digest("SHA-256", data);
       const hashArray = Array.from(new Uint8Array(hashBuffer));
-      const hashHex = hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
-      return hashHex;
-  }
-
-  
-  
-  const { isReady, generateIdentity } = useCrypto(username, digestMessage);
-
+      const hashHex = hashArray.map((b) => b.toString(16).padStart(2, "0")).join("");
+      setDerivedKey(hashHex);
+    };
+    compute();
+  }, [username]);
 
   const handleRegister = async (e) => {
     e.preventDefault();
@@ -61,28 +60,20 @@ export default function RegisterPage() {
 
     setLoading(true);
 
-    let pk=null;
     try {
-      console.log("⏳ Generating Identity...");
-      pk = await generateIdentity();
+      // generate identity (this will use useCrypto hook which was created with derivedKey)
+      const pk = await generateIdentity(derivedKey);
       if (!pk) {
-        console.error("❌ Public key generation failed — pk is null");
-        toast.error("Key generation failed");
+        toast.error("Key generation failed. Ensure WASM is loaded and useCrypto is initialized with the proper key.");
         setLoading(false);
         return;
       }
 
-      setMyPublicKey(pk);
-      console.log("✅ Identity Generated & Saved to DB.", pk);
-    } catch (e) {
-      console.log("❌ Generation Failed: " + e.message);
-    }
-
-    try {
+      // Register user on server
       const res = await fetch("/api/users", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ username, password, publicKey: Array.from(pk) }),
+        body: JSON.stringify({ username: username.trim(), password, publicKey: Array.from(pk) }),
       });
 
       const data = await res.json();
@@ -92,8 +83,7 @@ export default function RegisterPage() {
         setUsername("");
         setPassword("");
         setConfirm("");
-        // Redirect to login page after short delay
-        setTimeout(() => router.replace("/"), 1500);
+        setTimeout(() => router.replace("/"), 1200);
       } else {
         toast.error(data.message || "Registration failed");
       }
@@ -105,16 +95,12 @@ export default function RegisterPage() {
     }
   };
 
-
   return (
     <div className="h-screen flex items-center justify-center bg-gray-100">
       <div className="bg-white p-8 rounded-2xl shadow-md w-96 border border-gray-200">
         <h1 className="text-2xl font-bold mb-6 text-center text-gray-800">
           Welcome to <span className="text-blue-500">Kryta</span>
-          {/* Subtitle / Tagline */}
-          <p className="mt-3 text-sm text-gray-500">
-            Secure. Fast. Yours.
-          </p>
+          <p className="mt-3 text-sm text-gray-500">Secure. Fast. Yours.</p>
         </h1>
 
         <form onSubmit={handleRegister} className="flex flex-col">
@@ -126,7 +112,6 @@ export default function RegisterPage() {
             className="w-full border border-gray-400 p-2 mb-4 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
           />
 
-          {/* Password */}
           <div className="relative mb-4">
             <input
               type={showPassword ? "text" : "password"}
@@ -143,7 +128,6 @@ export default function RegisterPage() {
             </span>
           </div>
 
-          {/* Confirm Password */}
           <div className="relative mb-6">
             <input
               type={showConfirm ? "text" : "password"}
@@ -160,20 +144,16 @@ export default function RegisterPage() {
             </span>
           </div>
 
-          {/* Submit button */}
           <button
             type="submit"
-            disabled={loading}
+            disabled={loading || !isReady}
             className={`w-full text-white p-2 rounded-md font-semibold transition ${
-              loading
-                ? "bg-blue-400 cursor-not-allowed"
-                : "bg-blue-500 hover:bg-blue-600"
+              loading || !isReady ? "bg-blue-400 cursor-not-allowed" : "bg-blue-500 hover:bg-blue-600"
             }`}
           >
-            {loading ? "Registering..." : "Register"}
+            {loading ? "Registering..." : isReady ? "Register" : "Waiting for crypto engine..."}
           </button>
 
-          {/* Back to login */}
           <p
             onClick={() => router.push("/")}
             className="mt-4 text-sm text-gray-700 text-center cursor-pointer"

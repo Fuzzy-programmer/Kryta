@@ -2,7 +2,6 @@ import mongoose from "mongoose";
 
 const messageSchema = new mongoose.Schema(
   {
-    // Who sent the message
     sender: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
@@ -10,7 +9,6 @@ const messageSchema = new mongoose.Schema(
       index: true,
     },
 
-    // Who received it
     receiver: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
@@ -18,22 +16,33 @@ const messageSchema = new mongoose.Schema(
       index: true,
     },
 
-    // The text content
+    // plaintext (for dev only) — remove in production once migration done
     text: {
       type: String,
-      required: true,
       trim: true,
-      maxlength: 2000, // avoid spam/huge payloads
+      maxlength: 2000,
+      default: "",
     },
 
-    // 🔥 Seen/unseen tracking (for unread badge)
+    // E2EE metadata
+    sessionId: { type: String, index: true },
+    messageIndex: { type: Number, default: 0 },
+    keyVersion: { type: Number, default: 1 },
+
+    // AES-GCM encrypted blob (single ciphertext per message using hybrid approach)
+    iv: { type: String, default: null },        // base64
+    ciphertext: { type: String, default: null },// base64
+
+    // Optional: keep per-participant enc_master references if you prefer storing them per message
+    // encForSender: { kem_ct, enc_master } ... (we use Session model instead)
+
+    // Seen/unseen tracking
     seen: {
       type: Boolean,
       default: false,
       index: true,
     },
 
-    // Optional: if you want to add attachments or message type in future
     type: {
       type: String,
       enum: ["text", "image", "file"],
@@ -43,17 +52,20 @@ const messageSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-// 🧠 Indexes for fast retrieval of chat history & recent users
 messageSchema.index({ sender: 1, receiver: 1, createdAt: 1 });
-messageSchema.index({ receiver: 1, seen: 1 }); // helps unread count queries
+messageSchema.index({ receiver: 1, seen: 1 });
 
-// ✅ Optional helper method (if you want easy JSON formatting)
 messageSchema.methods.toChatJSON = function () {
   return {
     id: this._id,
     sender: this.sender,
     receiver: this.receiver,
     text: this.text,
+    sessionId: this.sessionId,
+    messageIndex: this.messageIndex,
+    keyVersion: this.keyVersion,
+    iv: this.iv,
+    ciphertext: this.ciphertext,
     seen: this.seen,
     createdAt: this.createdAt,
   };
