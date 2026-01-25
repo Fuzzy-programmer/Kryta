@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useRouter } from "next/router";
 import toast from "react-hot-toast";
 import { FaEye, FaEyeSlash } from "react-icons/fa";
+import Head from "next/head";
 
 export default function Home() {
   const router = useRouter();
@@ -53,6 +54,45 @@ export default function Home() {
   const handleForgotPassword = () => router.push("/forgot_password");
 
   return (
+    <>
+    <Head>
+      {/* Primary SEO */}
+      <title>Kryta – Quantum Secure Chat Platform</title>
+      <meta
+        name="description"
+        content="A privacy first, quantum-secure realtime chat platform that is end-to-end encrypted using post-quantum cryptography, WebAssembly, and modern web technologies."
+      />
+      <meta
+        name="keywords"content="
+        end to end encrypted chat,
+        post quantum cryptography chat,
+        secure messaging app,
+        quantum safe messaging,
+        privacy first chat application,
+        next.js chat app,
+        socket.io secure chat,
+        webassembly encryption,
+        real time secure messaging,
+        client side encrypted chat
+      "
+      />
+      <meta name="author" content="Kryta" />
+
+      {/* Mobile / responsiveness */}
+      <meta name="viewport" content="width=device-width, initial-scale=1" />
+
+      {/* Open Graph (social sharing) */}
+      <meta property="og:title" content="Kryta – Quantum Secure Chat Platform" />
+      <meta
+        property="og:description"
+        content="Secure chats with post quantum algorithms. End to end encrypted, privacy first."
+      />
+      <meta property="og:type" content="website" />
+
+      {/* Favicon */}
+      <link rel="icon" href="/favicon.ico" />
+    </Head>
+
     <div className="flex items-center justify-center h-screen bg-gray-100">
       <div className="bg-white p-8 rounded-2xl shadow-md w-96 border border-gray-200">
         <h1 className="text-2xl font-bold mb-6 text-center text-gray-800">
@@ -115,5 +155,6 @@ export default function Home() {
         </form>
       </div>
     </div>
+    </>
   );
 }
