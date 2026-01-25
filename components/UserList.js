@@ -62,7 +62,7 @@ export default function UserList({
   };
 
   return (
-    <div className="w-1/4 bg-gray-100 border-r border-gray-300 flex flex-col overflow-x-hidden">
+    <div className="bg-gray-100 border-r border-gray-300 flex flex-col overflow-x-hidden h-full">
       {/* ---------- HEADER ---------- */}
       <div className="flex justify-between items-center border-b border-gray-300 px-4 py-3 bg-white shadow-sm">
         {/* Avatar */}
@@ -194,7 +194,7 @@ export default function UserList({
             </li>
           ))
         ) : (
-          <p className="text-center text-gray-500 mt-10">No chats yet</p>
+          <p className="text-center text-gray-500 mt-10">No recent conversations</p>
         )}
       </ul>
     </div>

@@ -20,6 +20,7 @@ export default function Chat() {
   const [typingUser, setTypingUser] = useState(null);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [showDropdown, setShowDropdown] = useState(false);
+  const [isMobileChatOpen, setIsMobileChatOpen] = useState(false);
 
   const router = useRouter();
   const chatContainerRef = useRef(null);
@@ -446,26 +447,58 @@ export default function Chat() {
   }, []);
 
   return (
-    <div className="flex h-screen overflow-hidden">
-      <UserList
-        users={recentUsers}
-        allUsers={allUsers}
-        username={username}
-        activeUser={selectedUser}
-        typingUser={typingUser}
-        onSelectUser={handleSelectUser}
-      />
+    <div className="h-screen w-full overflow-hidden flex">
+      {/* USER LIST */}
+      <div
+        className={`
+          bg-gray-100 border-r border-gray-300
+          md:w-1/4 md:flex
+          ${isMobileChatOpen ? "hidden" : "flex"}
+          flex-col
+          w-full
+        `}
+      >
+        <UserList
+          users={recentUsers}
+          allUsers={allUsers}
+          username={username}
+          activeUser={selectedUser}
+          typingUser={typingUser}
+          onSelectUser={(user) => {
+            handleSelectUser(user);
+            setIsMobileChatOpen(true); // 🔥 KEY
+          }}
+        />
+      </div>
 
-      <div className="flex-1 flex flex-col bg-gray-100 h-full overflow-hidden">
+      <div
+        className={`
+          flex-1 flex flex-col bg-gray-100 h-full
+          ${!isMobileChatOpen ? "hidden md:flex" : "flex"}
+        `}
+      >
         {selectedUser ? (
           <>
             <div className="flex-none flex justify-between items-center px-4 py-4 border-b border-gray-300 bg-gray-300">
-              <h2 className="font-bold text-xl text-gray-700 flex items-center gap-2">
-                {selectedUser.username}
-                {selectedUser.online && (
-                  <span className="text-green-500 text-sm">●</span>
-                )}
-              </h2>
+              <div className="flex items-center gap-2">
+                {/* Mobile back button */}
+                <button
+                  onClick={() => {
+                    setIsMobileChatOpen(false);
+                    setSelectedUser(null);
+                  }}
+                  className="md:hidden text-gray-700 text-xl"
+                >
+                  <b>←</b>
+                </button>
+
+                <h2 className="font-bold text-xl text-gray-700 flex items-center gap-2">
+                  {selectedUser.username}
+                  {selectedUser.online && (
+                    <span className="text-green-500 text-sm">●</span>
+                  )}
+                </h2>
+              </div>
 
               <div ref={dropdownRef} className="relative">
                 <button
