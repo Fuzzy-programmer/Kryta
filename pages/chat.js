@@ -480,7 +480,7 @@ export default function Chat() {
       >
         {selectedUser ? (
           <>
-            <div className="sticky top-0 z-20 flex-none flex justify-between items-center px-4 py-4 border-b border-gray-300 bg-gray-300">
+            <div className="sticky top-0 z-30 flex-none flex justify-between items-center px-4 py-3 border-b border-gray-300 bg-gray-300">
               <div className="flex items-center gap-2">
                 {/* Mobile back button */}
                 <button
@@ -526,11 +526,19 @@ export default function Chat() {
               </div>
             </div>
 
-            <div className="flex-1 overflow-hidden flex flex-col">
-              <div
-                ref={chatContainerRef}
-                className="flex-1 overflow-y-auto p-4 flex flex-col space-y-2"
-              >
+            
+
+            <div
+              ref={chatContainerRef}
+              style={{ overscrollBehaviorX: "none" }}
+              className="
+                flex-1
+                overflow-y-auto
+                px-3 py-2 md:p-4
+                flex flex-col
+                space-y-1.5 md:space-y-2
+              "
+            >           
                 {loadingMessages ? (
                   <div className="text-center text-gray-500 mt-10">
                     Loading chat...
@@ -578,7 +586,6 @@ export default function Chat() {
                   }
                 />
               </div>
-            </div>
           </>
         ) : (
           <div className="flex-1 flex items-center justify-center text-gray-500 text-lg">
