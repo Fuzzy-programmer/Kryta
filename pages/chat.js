@@ -9,6 +9,7 @@ import toast from "react-hot-toast";
 import useSocket from "../hooks/useSocket";
 import useSessionManager from "../hooks/useSessionManager";
 import useCrypto from "../hooks/useCrypto";
+import { ArrowLeft } from "lucide-react";
 
 export default function Chat() {
   const [username, setUsername] = useState("");
@@ -466,7 +467,7 @@ export default function Chat() {
           typingUser={typingUser}
           onSelectUser={(user) => {
             handleSelectUser(user);
-            setIsMobileChatOpen(true); // 🔥 KEY
+            setIsMobileChatOpen(true);
           }}
         />
       </div>
@@ -479,7 +480,7 @@ export default function Chat() {
       >
         {selectedUser ? (
           <>
-            <div className="flex-none flex justify-between items-center px-4 py-4 border-b border-gray-300 bg-gray-300">
+            <div className="sticky top-0 z-20 flex-none flex justify-between items-center px-4 py-4 border-b border-gray-300 bg-gray-300">
               <div className="flex items-center gap-2">
                 {/* Mobile back button */}
                 <button
@@ -489,7 +490,7 @@ export default function Chat() {
                   }}
                   className="md:hidden text-gray-700 text-xl"
                 >
-                  <b>←</b>
+                  <ArrowLeft className="w-6 h-6 text-gray-900" />
                 </button>
 
                 <h2 className="font-bold text-xl text-gray-700 flex items-center gap-2">
@@ -514,6 +515,7 @@ export default function Chat() {
                         setSelectedUser(null);
                         setMessages([]);
                         setShowDropdown(false);
+                        setIsMobileChatOpen(false);
                       }}
                       className="w-full text-left px-4 py-2 hover:bg-gray-100 text-gray-700"
                     >
