@@ -18,22 +18,23 @@ export default function RegisterPage() {
   // initialize useCrypto hook with username and derivedKey (both may be empty initially)
   const { isReady, generateIdentity } = useCrypto(username || "temp_user", derivedKey || "");
 
-  // compute derivedKey (sha256 hex of username) when username changes
+  // compute derivedKey (SHA-256 hex of password + username) when password/username changes
   useEffect(() => {
     const compute = async () => {
-      if (!username) {
+      if (!username || !password) {
         setDerivedKey("");
         return;
       }
       const encoder = new TextEncoder();
-      const data = encoder.encode(username.trim());
+      const data = encoder.encode(`${password}:${username.trim()}`);
       const hashBuffer = await crypto.subtle.digest("SHA-256", data);
       const hashArray = Array.from(new Uint8Array(hashBuffer));
       const hashHex = hashArray.map((b) => b.toString(16).padStart(2, "0")).join("");
       setDerivedKey(hashHex);
     };
     compute();
-  }, [username]);
+  }, [username, password]);
+
 
   const handleRegister = async (e) => {
     e.preventDefault();

@@ -3,8 +3,11 @@ import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import User from "../../models/Users";
 import { getIO, getPresenceSnapshot } from "../../lib/socket";
+import { getJwtSecret } from "../../lib/env";
 
-const JWT_SECRET = process.env.JWT_SECRET || "supersecretkey123";
+function escapeRegex(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
 
 export default async function handler(req, res) {
   try {
@@ -26,7 +29,7 @@ export default async function handler(req, res) {
         if (!username || !password)
           return res.status(400).json({ message: "Username and password are required" });
 
-        const existingUser = await User.findOne({ username });
+        const existingUser = await User.findOne({ username: username.trim() });
         if (existingUser)
           return res.status(400).json({ message: "Username already exists" });
 
@@ -63,21 +66,21 @@ export default async function handler(req, res) {
         if (!username || !password)
           return res.status(400).json({ message: "Username and password are required" });
 
-        const user = await User.findOne({ username });
-        if (!user)
-          return res.status(404).json({ message: "User not found" });
+        const user = await User.findOne({ username: username.trim() });
+        const isMatch = user ? await bcrypt.compare(password, user.password) : false;
 
-        const isMatch = await bcrypt.compare(password, user.password);
-        if (!isMatch)
-          return res.status(401).json({ message: "Invalid credentials" });
+        // Prevent username enumeration by returning generic 401 response
+        if (!user || !isMatch) {
+          return res.status(401).json({ message: "Invalid username or password" });
+        }
 
         const token = jwt.sign(
           { id: user._id, username: user.username },
-          JWT_SECRET,
+          getJwtSecret(),
           { expiresIn: "1d" }
         );
 
-        // ✅ Optional: mark as recently active
+        // Mark as recently active
         await User.findByIdAndUpdate(user._id, { lastSeen: new Date() });
 
         return res.status(200).json({
@@ -91,17 +94,29 @@ export default async function handler(req, res) {
       }
 
     /**
-     * 🧩 RESET PASSWORD (PATCH /api/users)
+     * 🧩 CHANGE PASSWORD (PATCH /api/users)
+     * Requires currentPassword proof of identity to prevent account takeover (C1 fix)
      */
     case "PATCH":
       try {
-        const { username, newPassword } = req.body;
-        if (!username || !newPassword)
-          return res.status(400).json({ message: "Username and new password are required" });
+        const { username, currentPassword, newPassword } = req.body;
+        if (!username || !currentPassword || !newPassword) {
+          return res.status(400).json({ message: "Username, current password, and new password are required" });
+        }
 
-        const user = await User.findOne({ username });
-        if (!user)
-          return res.status(404).json({ message: "User not found" });
+        const user = await User.findOne({ username: username.trim() });
+        if (!user) {
+          return res.status(401).json({ message: "Invalid credentials" });
+        }
+
+        const isMatch = await bcrypt.compare(currentPassword, user.password);
+        if (!isMatch) {
+          return res.status(401).json({ message: "Invalid credentials" });
+        }
+
+        if (newPassword.length < 6) {
+          return res.status(400).json({ message: "New password must be at least 6 characters" });
+        }
 
         user.password = await bcrypt.hash(newPassword, 10);
         await user.save();
@@ -121,15 +136,14 @@ export default async function handler(req, res) {
 
         // If username is provided, return only the public key
         if (username) {
-          console.log(`[api/users] fetching publicKey for username=${username}`);
-          const user = await User.findOne({ username }).select("publicKey").lean();
+          const user = await User.findOne({ username: username.trim() }).select("publicKey").lean();
           if (!user) return res.status(404).json({ message: "User not found" });
 
-          return res.status(200).json({ username, publicKey: user.publicKey });
+          return res.status(200).json({ username: user.username, publicKey: user.publicKey });
         }
 
         const filter = q
-          ? { username: { $regex: q, $options: "i" } }
+          ? { username: { $regex: escapeRegex(q.trim()), $options: "i" } }
           : {};
 
         // Fetch all users except password
@@ -157,3 +171,4 @@ export default async function handler(req, res) {
       return res.status(405).end(`Method ${method} Not Allowed`);
   }
 }
+

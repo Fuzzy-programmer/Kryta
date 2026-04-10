@@ -31,15 +31,24 @@ export default function Home() {
       const data = await res.json();
 
       if (res.ok) {
-        // ✅ Store session info
+        // Derive password-based wrapping key for IndexedDB
+        const encoder = new TextEncoder();
+        const dataBuf = encoder.encode(`${password}:${data.username}`);
+        const hashBuffer = await crypto.subtle.digest("SHA-256", dataBuf);
+        const hashArray = Array.from(new Uint8Array(hashBuffer));
+        const derivedKey = hashArray.map((b) => b.toString(16).padStart(2, "0")).join("");
+
+        // Store session info & password-derived key
         sessionStorage.setItem("token", data.token);
         sessionStorage.setItem("username", data.username);
+        sessionStorage.setItem("derivedKey", derivedKey);
 
         toast.success("Login successful!");
 
-        // ✅ Redirect to chat page
+        // Redirect to chat page
         router.push("/chat");
       } else {
+
         toast.error(data.message || "Invalid credentials");
       }
     } catch (err) {
@@ -51,7 +60,7 @@ export default function Home() {
   };
 
   const handleRegister = () => router.push("/register");
-  const handleForgotPassword = () => router.push("/forgot_password");
+  const handleResetPassword = () => router.push("/forgot_password");
 
   return (
     <>
@@ -129,10 +138,10 @@ export default function Home() {
           </div>
 
           <p
-            onClick={handleForgotPassword}
+            onClick={handleResetPassword}
             className="mb-4 text-xs text-gray-600 text-right hover:text-blue-600 transition cursor-pointer"
           >
-            Forgot Password?
+            Reset Password?
           </p>
 
           <button
