@@ -24,8 +24,10 @@ export default function UserList({
   const handleLogout = () => {
     sessionStorage.removeItem("token");
     sessionStorage.removeItem("username");
+    sessionStorage.removeItem("derivedKey");
     router.replace("/");
   };
+
 
   // ✅ Close dropdown on outside click
   useEffect(() => {

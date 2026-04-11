@@ -2,17 +2,32 @@ import db from "../../lib/db";
 import Message from "../../models/Message";
 import User from "../../models/Users";
 import { getIO, getSocketIdByUsername, getPresenceSnapshot } from "../../lib/socket";
+import { requireAuth } from "../../lib/auth";
 
 export default async function handler(req, res) {
-  await db();
+  let auth;
+  try {
+    auth = requireAuth(req);
+  } catch (err) {
+    return res.status(err.statusCode || 401).json({ message: err.message });
+  }
+
+  try {
+    await db();
+  } catch (err) {
+    console.error("❌ Database connection failed:", err);
+    return res.status(500).json({ message: "Database connection failed" });
+  }
+
   const { method } = req;
 
   switch (method) {
     case "POST": {
       try {
-        // Expect encrypted message payload (hybrid: session + encrypted message)
+        // Derived from authenticated payload to prevent identity spoofing
+        const senderUsername = auth.username;
+
         const {
-          senderUsername,
           receiverUsername,
           sessionId,
           messageIndex,
@@ -22,7 +37,7 @@ export default async function handler(req, res) {
           text,
         } = req.body;
 
-        if (!senderUsername || !receiverUsername || (!ciphertext && !text)) {
+        if (!receiverUsername || (!ciphertext && !text)) {
           return res.status(400).json({ message: "Missing required fields" });
         }
 
@@ -92,6 +107,10 @@ export default async function handler(req, res) {
         const { user1, user2, recent } = req.query;
 
         if (recent && user1) {
+          if (auth.username !== user1) {
+            return res.status(403).json({ message: "Forbidden: Cannot fetch recent chats for another user" });
+          }
+
           const user = await User.findOne({ username: user1 });
           if (!user) return res.status(404).json({ message: "User not found" });
 
@@ -111,31 +130,39 @@ export default async function handler(req, res) {
             }
           }
 
+          const partnerUsernames = Array.from(partners.keys());
+
+          // Batch query all partner User documents at once (M8 fix: eliminates N+1 query loop)
+          const partnerUsers = await User.find({ username: { $in: partnerUsernames } }).lean();
+          const partnerUserMap = new Map(partnerUsers.map((u) => [u.username, u]));
+
           const unseenCounts = await Message.aggregate([
             { $match: { receiver: user._id, seen: false } },
             { $group: { _id: "$sender", count: { $sum: 1 } } },
           ]);
 
           const countMap = new Map(unseenCounts.map((c) => [String(c._id), c.count]));
-
           const presence = getPresenceSnapshot();
 
-          const partnerList = await Promise.all(
-            Array.from(partners.entries()).map(async ([uname, partner]) => {
-              const partnerUser = await User.findOne({ username: uname }).lean();
-              return {
-                username: uname,
-                unseen: countMap.get(String(partnerUser?._id)) || 0,
-                online: !!presence[uname],
-                socketId: presence[uname] || null,
-              };
-            })
-          );
+          const partnerList = partnerUsernames.map((uname) => {
+            const partnerUser = partnerUserMap.get(uname);
+            return {
+              username: uname,
+              unseen: partnerUser ? countMap.get(String(partnerUser._id)) || 0 : 0,
+              online: !!presence[uname],
+              socketId: presence[uname] || null,
+            };
+          });
+
           return res.status(200).json(partnerList);
         }
 
         if (!user1 || !user2) {
           return res.status(400).json({ message: "Missing user parameters" });
+        }
+
+        if (auth.username !== user1 && auth.username !== user2) {
+          return res.status(403).json({ message: "Forbidden: Access denied to conversation" });
         }
 
         const [userA, userB] = await Promise.all([
@@ -147,6 +174,7 @@ export default async function handler(req, res) {
           return res.status(404).json({ message: "User not found" });
         }
 
+        // Side-effect free GET handler (H5 fix: removed Message.updateMany side effect)
         const messages = await Message.find({
           $or: [
             { sender: userA._id, receiver: userB._id },
@@ -157,26 +185,6 @@ export default async function handler(req, res) {
           .populate("receiver", "username")
           .sort({ createdAt: 1 })
           .lean();
-
-        const unseenUpdate = await Message.updateMany(
-          { sender: userB._id, receiver: userA._id, seen: false },
-          { $set: { seen: true } }
-        );
-
-        if (unseenUpdate.modifiedCount > 0) {
-          try {
-            const io = getIO();
-            const senderSid = getSocketIdByUsername(user2);
-            if (senderSid) {
-              io.to(senderSid).emit("messages:seen", {
-                from: user1,
-                by: user1,
-              });
-            }
-          } catch (err) {
-            console.warn("⚠️ Socket.IO emit skipped:", err.message);
-          }
-        }
 
         return res.status(200).json(messages);
       } catch (error) {
@@ -190,3 +198,4 @@ export default async function handler(req, res) {
       return res.status(405).end(`Method ${method} Not Allowed`);
   }
 }
+

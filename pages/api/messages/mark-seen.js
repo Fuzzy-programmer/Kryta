@@ -2,8 +2,16 @@ import db from "../../../lib/db";
 import Message from "../../../models/Message";
 import User from "../../../models/Users";
 import { getIO, getSocketIdByUsername } from "../../../lib/socket";
+import { requireAuth } from "../../../lib/auth";
 
 export default async function handler(req, res) {
+  let auth;
+  try {
+    auth = requireAuth(req);
+  } catch (err) {
+    return res.status(err.statusCode || 401).json({ success: false, message: err.message });
+  }
+
   await db(); // ensure DB connection
 
   // Only allow POST
@@ -19,6 +27,10 @@ export default async function handler(req, res) {
       return res.status(400).json({ success: false, message: "Both usernames are required" });
     }
 
+    if (auth.username !== user1) {
+      return res.status(403).json({ success: false, message: "Forbidden: Cannot mark messages seen for another user" });
+    }
+
     // Find both users in parallel
     const [viewer, partner] = await Promise.all([
       User.findOne({ username: user1 }),
@@ -29,13 +41,13 @@ export default async function handler(req, res) {
       return res.status(404).json({ success: false, message: "User not found" });
     }
 
-    // ✅ Mark all unseen messages (partner → viewer) as seen
+    // Mark all unseen messages (partner → viewer) as seen
     const result = await Message.updateMany(
       { sender: partner._id, receiver: viewer._id, seen: false },
       { $set: { seen: true } }
     );
 
-    // 🔥 Emit real-time seen event to partner (if they’re online)
+    // Emit real-time seen event to partner (if they’re online)
     try {
       const io = getIO?.();
       const partnerSid = getSocketIdByUsername(partner.username);
@@ -60,3 +72,4 @@ export default async function handler(req, res) {
     return res.status(500).json({ success: false, message: "Internal server error" });
   }
 }
+

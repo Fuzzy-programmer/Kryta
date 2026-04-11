@@ -1,7 +1,15 @@
 import db from "../../lib/db";
 import Session from "../../models/Session";
+import { requireAuth } from "../../lib/auth";
 
 export default async function handler(req, res) {
+  let auth;
+  try {
+    auth = requireAuth(req);
+  } catch (err) {
+    return res.status(err.statusCode || 401).json({ message: err.message });
+  }
+
   try {
     await db();
   } catch (err) {
@@ -18,20 +26,45 @@ export default async function handler(req, res) {
         return res.status(400).json({ message: "Missing fields" });
       }
 
-      const update = {
-        participants: payload.participants,
-        enc: payload.enc,
-        keyVersion: payload.keyVersion || 1,
-      };
+      // Ensure the requesting user is a participant in the session
+      if (!payload.participants.includes(auth.username)) {
+        return res.status(403).json({ message: "Forbidden: Not a participant in this session" });
+      }
 
-      const s = await Session.findOneAndUpdate(
-        { sessionId: payload.sessionId },
-        update,
-        { upsert: true, new: true, setDefaultsOnInsert: true }
-      );
+      const keyVersion = payload.keyVersion || 1;
+      const isRotation = payload.isRotation === true || keyVersion > 1;
 
-      console.log(`[api/session] upsert session ${payload.sessionId}`);
-      return res.status(201).json({ ok: true, session: s });
+      if (isRotation) {
+        // Legitimate key rotation update
+        const s = await Session.findOneAndUpdate(
+          { sessionId: payload.sessionId },
+          {
+            participants: payload.participants,
+            enc: payload.enc,
+            keyVersion,
+          },
+          { new: true, upsert: true }
+        );
+        return res.status(200).json({ ok: true, session: s, rotated: true });
+      }
+
+      // Initial creation: try to create exclusively to prevent race condition overwrites (H6 fix)
+      try {
+        const s = await Session.create({
+          sessionId: payload.sessionId,
+          participants: payload.participants,
+          enc: payload.enc,
+          keyVersion: 1,
+        });
+        return res.status(201).json({ ok: true, session: s, created: true });
+      } catch (err) {
+        if (err.code === 11000) {
+          // Session was already created concurrently by partner. Return existing session.
+          const existing = await Session.findOne({ sessionId: payload.sessionId }).lean();
+          return res.status(200).json({ ok: true, session: existing, created: false });
+        }
+        throw err;
+      }
     } catch (err) {
       console.error("POST /api/session error:", err);
       return res.status(500).json({ message: "Server error" });
@@ -45,6 +78,11 @@ export default async function handler(req, res) {
 
       const s = await Session.findOne({ sessionId }).lean();
       if (!s) return res.status(404).json({ message: "Session not found" });
+
+      // Verify user is part of the session
+      if (!s.participants.includes(auth.username)) {
+        return res.status(403).json({ message: "Forbidden: Access denied to session" });
+      }
 
       return res.status(200).json(s);
     } catch (err) {
