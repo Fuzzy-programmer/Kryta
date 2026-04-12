@@ -1,6 +1,6 @@
 // hooks/useSessionManager.js
 import { useRef, useEffect } from "react";
-import useCrypto from "./useCrypto"; // your wasm kyber wrapper
+import useCrypto from "./useCrypto";
 import {
   hkdf,
   aesGcmEncrypt,
@@ -11,7 +11,6 @@ import {
   u8ToString,
 } from "../lib/crypto-utils";
 
-// debug helpers
 function u8ToHexPrefix(u8, len = 8) {
   if (!u8) return "<null>";
   const arr = u8 instanceof Uint8Array ? u8 : new Uint8Array(u8 || []);
@@ -19,25 +18,38 @@ function u8ToHexPrefix(u8, len = 8) {
   return Array.from(slice).map((b) => b.toString(16).padStart(2, "0")).join("").toUpperCase();
 }
 
-// Simple session manager: create session (hybrid), cache masterKey, derive per-message key.
+function getAuthHeader() {
+  if (typeof window === "undefined") return {};
+  const token = sessionStorage.getItem("token");
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
 export default function useSessionManager({ username }) {
-  const { isReady, createSession, decryptSession, generateIdentity } = useCrypto(username, ""); // keep signature flexible
+  const { isReady, createSession, decryptSession } = useCrypto(username, "");
   const cacheRef = useRef(new Map()); // key: `${sessionId}:${keyVersion}` -> Uint8Array masterKey
+  const currentVersions = useRef(new Map()); // key: sessionId -> active keyVersion
   const rotationTimers = useRef(new Map());
 
-  // Helper: upsert session record on server
-  const uploadSession = async ({ sessionId, participants, encMap, keyVersion = 1 }) => {
+  const getCurrentKeyVersion = (sessionId) => {
+    return currentVersions.current.get(sessionId) || 1;
+  };
+
+  const uploadSession = async ({ sessionId, participants, encMap, keyVersion = 1, isRotation = false }) => {
     try {
       const res = await fetch("/api/session", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sessionId, participants, enc: encMap, keyVersion }),
+        headers: {
+          "Content-Type": "application/json",
+          ...getAuthHeader(),
+        },
+        body: JSON.stringify({ sessionId, participants, enc: encMap, keyVersion, isRotation }),
       });
       if (!res.ok) {
         console.warn("[useSessionManager] uploadSession failed", res.status);
         throw new Error(`upload session failed ${res.status}`);
       }
-      console.log("[useSessionManager] uploaded session", sessionId);
+      currentVersions.current.set(sessionId, keyVersion);
+      console.log("[useSessionManager] uploaded session", sessionId, "v", keyVersion);
       return true;
     } catch (err) {
       console.error("[useSessionManager] uploadSession error", err);
@@ -45,7 +57,7 @@ export default function useSessionManager({ username }) {
     }
   };
 
-  const createAndUploadSession = async ({ sessionId, participants, keyVersion = 1 }) => {
+  const createAndUploadSession = async ({ sessionId, participants, keyVersion = 1, isRotation = false }) => {
     if (!isReady) throw new Error("crypto not ready");
     if (!participants || participants.length === 0) throw new Error("participants required");
 
@@ -54,7 +66,9 @@ export default function useSessionManager({ username }) {
 
       const encMap = {};
       for (const p of participants) {
-        const res = await fetch(`/api/users?username=${encodeURIComponent(p)}`);
+        const res = await fetch(`/api/users?username=${encodeURIComponent(p)}`, {
+          headers: getAuthHeader(),
+        });
         if (!res.ok) throw new Error("failed to fetch public key for " + p);
         const data = await res.json();
         const pkArray = new Uint8Array(data.publicKey || []);
@@ -75,14 +89,8 @@ export default function useSessionManager({ username }) {
         else if (kemSharedRaw) kemSharedU8 = new Uint8Array(kemSharedRaw);
         else kemSharedU8 = new Uint8Array([]);
 
-        console.log(`[session:create] p=${p} pkLen=${pkArray.length} kemCtLen=${kemCtArr.length} kemSharedLen=${kemSharedU8.length}`);
-        console.log(`[session:create] p=${p} kemCtPrefix=${u8ToHexPrefix(kemCtArr)} kemSharedPrefix=${u8ToHexPrefix(kemSharedU8)}`);
-
         const encKey = await hkdf(kemSharedU8, null, `${sessionId}|master|v${keyVersion}`, 32);
-        console.log(`[session:create] derived encKeyPrefix=${u8ToHexPrefix(encKey)}`);
-
         const encMaster = await aesGcmEncrypt(encKey, masterKey, `${sessionId}|master|v${keyVersion}`);
-        console.log(`[session:create] enc_master.iv len=${encMaster.iv?.length}, ciphertext len=${encMaster.ciphertext?.length}`);
 
         encMap[p] = {
           kem_ct: uint8ArrayToB64(kemCtArr),
@@ -92,7 +100,7 @@ export default function useSessionManager({ username }) {
         };
       }
 
-      const ok = await uploadSession({ sessionId, participants, encMap, keyVersion });
+      const ok = await uploadSession({ sessionId, participants, encMap, keyVersion, isRotation });
       if (ok) {
         cacheRef.current.set(`${sessionId}:${keyVersion}`, masterKey);
       }
@@ -105,16 +113,14 @@ export default function useSessionManager({ username }) {
 
   const ensureMasterKey = async (sessionId, keyVersion = 1) => {
     const cacheKey = `${sessionId}:${keyVersion}`;
-    console.log(`[ensureMasterKey] Checking cache for ${cacheKey}`);
     if (cacheRef.current.has(cacheKey)) {
-      console.log(`[ensureMasterKey] Cache hit for ${cacheKey}`);
       return cacheRef.current.get(cacheKey);
     }
-    console.log(`[ensureMasterKey] Cache miss for ${cacheKey}, fetching from server`);
 
     try {
-      console.log(`[ensureMasterKey] Fetching session ${sessionId} from API`);
-      const res = await fetch(`/api/session?sessionId=${encodeURIComponent(sessionId)}`);
+      const res = await fetch(`/api/session?sessionId=${encodeURIComponent(sessionId)}`, {
+        headers: getAuthHeader(),
+      });
       if (res.status === 404) {
         console.warn(`[useSessionManager] session not found: ${sessionId}`);
         return null;
@@ -126,43 +132,33 @@ export default function useSessionManager({ username }) {
 
       const s = await res.json();
       if (!s || !s.enc || typeof s.enc !== "object") {
-        console.warn("[useSessionManager] session payload malformed", s);
         return null;
+      }
+
+      if (s.keyVersion) {
+        currentVersions.current.set(sessionId, s.keyVersion);
       }
 
       const encEntry = s.enc[username] || (s.enc.get && s.enc.get(username));
-      if (!encEntry) {
-        console.warn(`[useSessionManager] no enc entry for user ${username} in session ${sessionId}`);
-        return null;
-      }
+      if (!encEntry) return null;
 
       if (!encEntry.kem_ct || !encEntry.enc_master?.iv || !encEntry.enc_master?.ciphertext) {
-        console.warn("[useSessionManager] Missing required fields in encEntry", encEntry);
         return null;
       }
 
       const kemCt = b64ToUint8Array(encEntry.kem_ct);
-      console.log(`[session:fetch] kemCtLen=${kemCt.length} kemCtPrefix=${u8ToHexPrefix(kemCt)}`);
-
-      console.log(`[ensureMasterKey] Calling decryptSession with kemCt`);
       const kemSharedRaw = await decryptSession(Array.from(kemCt));
-      console.log(`[session:fetch] decryptSession returned len=${(kemSharedRaw && kemSharedRaw.length) || 0} prefix=${u8ToHexPrefix(kemSharedRaw)}`);
 
       if (!kemSharedRaw || kemSharedRaw.length === 0) {
-        console.warn("[useSessionManager] decryptSession returned empty/invalid shared secret");
         return null;
       }
 
       let kemSharedU8 = kemSharedRaw instanceof Uint8Array ? kemSharedRaw : new Uint8Array(kemSharedRaw);
-
       const encKey = await hkdf(kemSharedU8, null, `${sessionId}|master|v${keyVersion}`, 32);
       const encMeta = encEntry.enc_master;
 
       const masterKeyU8 = await aesGcmDecrypt(encKey, encMeta.iv, encMeta.ciphertext, `${sessionId}|master|v${keyVersion}`);
-      if (!masterKeyU8) {
-        console.warn("[useSessionManager] failed to decrypt enc_master");
-        return null;
-      }
+      if (!masterKeyU8) return null;
 
       cacheRef.current.set(cacheKey, masterKeyU8);
       return masterKeyU8;
@@ -172,33 +168,30 @@ export default function useSessionManager({ username }) {
     }
   };
 
-  const encryptMessagePayload = async ({ sessionId, keyVersion = 1, messageIndex, plaintext, participants = [] }) => {
-    let masterKey = await ensureMasterKey(sessionId, keyVersion);
+  const encryptMessagePayload = async ({ sessionId, keyVersion, messageIndex, plaintext, participants = [] }) => {
+    const activeVersion = keyVersion || getCurrentKeyVersion(sessionId);
+    let masterKey = await ensureMasterKey(sessionId, activeVersion);
+
     if (!masterKey) {
       if (!participants || participants.length < 2) {
-        throw new Error("masterKey unavailable and participants list not provided to create session");
+        throw new Error("masterKey unavailable and participants list not provided");
       }
 
-      console.log(`[useSessionManager] session ${sessionId} missing — creating new session before encrypting`);
-      const created = await createAndUploadSession({ sessionId, participants, keyVersion });
-      if (!created) {
-        throw new Error("failed to create session on server");
-      }
+      const created = await createAndUploadSession({ sessionId, participants, keyVersion: activeVersion });
+      if (!created) throw new Error("failed to create session on server");
 
-      masterKey = await ensureMasterKey(sessionId, keyVersion);
-      if (!masterKey) {
-        throw new Error("masterKey unavailable after session creation");
-      }
+      masterKey = await ensureMasterKey(sessionId, activeVersion);
+      if (!masterKey) throw new Error("masterKey unavailable after session creation");
     }
 
-    const info = `${sessionId}|v${keyVersion}|idx${messageIndex}`;
+    const info = `${sessionId}|v${activeVersion}|idx${messageIndex}`;
     const msgKey = await hkdf(masterKey, null, info, 32);
     const enc = await aesGcmEncrypt(msgKey, stringToU8(plaintext), `${sessionId}|${messageIndex}`);
 
     return {
       sessionId,
       messageIndex,
-      keyVersion,
+      keyVersion: activeVersion,
       iv: enc.iv,
       ciphertext: enc.ciphertext,
     };
@@ -208,21 +201,13 @@ export default function useSessionManager({ username }) {
     try {
       const { sessionId, keyVersion = 1, messageIndex, iv, ciphertext } = msg;
       const masterKey = await ensureMasterKey(sessionId, keyVersion);
-      if (!masterKey) {
-        console.warn(`[useSessionManager] masterKey unavailable for ${sessionId}:v${keyVersion}`);
-        return null;
-      }
+      if (!masterKey) return null;
 
       const info = `${sessionId}|v${keyVersion}|idx${messageIndex}`;
       const msgKey = await hkdf(masterKey, null, info, 32);
 
       const plainU8 = await aesGcmDecrypt(msgKey, iv, ciphertext, `${sessionId}|${messageIndex}`);
-      if (!plainU8) {
-        console.warn("[useSessionManager] message aes decrypt returned null");
-        return null;
-      }
-
-      return u8ToString(plainU8);
+      return plainU8 ? u8ToString(plainU8) : null;
     } catch (err) {
       console.error("[useSessionManager] decryptMessagePayload error", err);
       return null;
@@ -234,13 +219,16 @@ export default function useSessionManager({ username }) {
     const timer = setInterval(() => {
       (async () => {
         try {
-          const res = await fetch(`/api/session?sessionId=${encodeURIComponent(sessionId)}`);
+          const res = await fetch(`/api/session?sessionId=${encodeURIComponent(sessionId)}`, {
+            headers: getAuthHeader(),
+          });
           let current = 1;
           if (res.ok) {
             const s = await res.json();
             current = (s.keyVersion || 1) + 1;
           }
-          await createAndUploadSession({ sessionId, participants, keyVersion: current });
+          await createAndUploadSession({ sessionId, participants, keyVersion: current, isRotation: true });
+          currentVersions.current.set(sessionId, current);
           console.log("[useSessionManager] rotated", sessionId, "to v", current);
         } catch (err) {
           console.error("[useSessionManager] rotation error", err);
@@ -266,12 +254,14 @@ export default function useSessionManager({ username }) {
   }, []);
 
   return {
+    isReady,
     createAndUploadSession,
     ensureMasterKey,
     encryptMessagePayload,
     decryptMessagePayload,
+    getCurrentKeyVersion,
     startRotation,
     stopRotation,
-    _cache: cacheRef,
   };
 }
+

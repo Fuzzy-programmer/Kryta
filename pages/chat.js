@@ -10,6 +10,7 @@ import useSocket from "../hooks/useSocket";
 import useSessionManager from "../hooks/useSessionManager";
 import useCrypto from "../hooks/useCrypto";
 import { ArrowLeft } from "lucide-react";
+import { canonicalSessionId } from "../lib/session-utils";
 
 export default function Chat() {
   const [username, setUsername] = useState("");
@@ -37,9 +38,18 @@ export default function Chat() {
     isReady: cryptoReady,
     generateIdentity,
     loadIdentity,
+    wipeWasmIdentity,
     createSession,
     decryptSession,
   } = useCrypto(username || "", derivedKey || "");
+
+  // Wipe raw secret key from WASM memory when chat unmounts or user leaves
+  useEffect(() => {
+    return () => {
+      wipeWasmIdentity();
+    };
+  }, [wipeWasmIdentity]);
+
 
   // Session manager uses the same useCrypto internals (createSession/decryptSession)
   const {
@@ -47,9 +57,11 @@ export default function Chat() {
     ensureMasterKey,
     encryptMessagePayload,
     decryptMessagePayload,
+    getCurrentKeyVersion,
     startRotation,
     stopRotation,
   } = useSessionManager({ username });
+
 
   const {
     socket,
@@ -62,10 +74,12 @@ export default function Chat() {
     onConnected,
   } = useSocket(username);
 
-  // 🧠 Load logged-in user and derive deterministic key (SHA-256 hex of username)
+  // 🧠 Load logged-in user and password-derived key from sessionStorage
   useEffect(() => {
     const init = async () => {
       const stored = sessionStorage.getItem("username");
+      const storedKey = sessionStorage.getItem("derivedKey");
+
       if (!stored) {
         toast.error("Please login first");
         router.replace("/");
@@ -73,21 +87,14 @@ export default function Chat() {
       }
       setUsername(stored);
 
-      // derive deterministic key from username (must match registration)
-      try {
-        const encoder = new TextEncoder();
-        const encodedData = encoder.encode(stored);
-        const hashBuffer = await crypto.subtle.digest("SHA-256", encodedData);
-        const hashArray = Array.from(new Uint8Array(hashBuffer));
-        const hashHex = hashArray.map((b) => b.toString(16).padStart(2, "0")).join("");
-        setDerivedKey(hashHex);
-      } catch (err) {
-        console.error("Failed to derive local key:", err);
+      if (storedKey) {
+        setDerivedKey(storedKey);
       }
     };
 
     init();
   }, [router]);
+
 
   // Once derivedKey and wasm are ready, load local secret key into WASM (so decapsulation works)
   useEffect(() => {
@@ -129,10 +136,21 @@ export default function Chat() {
     });
   };
 
+function getAuthHeaders(extra = {}) {
+  if (typeof window === "undefined") return extra;
+  const token = sessionStorage.getItem("token");
+  return {
+    ...extra,
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
+}
+
   // 🧩 Fetch all users
   const fetchAllUsers = async () => {
     try {
-      const res = await fetch("/api/users");
+      const res = await fetch("/api/users", {
+        headers: getAuthHeaders(),
+      });
       if (res.ok) setAllUsers(await res.json());
     } catch (err) {
       console.error("fetchAllUsers error:", err);
@@ -144,7 +162,10 @@ export default function Chat() {
     if (!username) return;
     try {
       const res = await fetch(
-        `/api/message?user1=${encodeURIComponent(username)}&recent=true`
+        `/api/message?user1=${encodeURIComponent(username)}&recent=true`,
+        {
+          headers: getAuthHeaders(),
+        }
       );
       if (res.ok) setRecentUsers(await res.json());
     } catch (err) {
@@ -224,7 +245,7 @@ export default function Chat() {
 
           fetch("/api/messages/mark-seen", {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: getAuthHeaders({ "Content-Type": "application/json" }),
             body: JSON.stringify({
               user1: username,
               user2: msg.sender,
@@ -286,7 +307,10 @@ export default function Chat() {
       const res = await fetch(
         `/api/message?user1=${encodeURIComponent(
           username
-        )}&user2=${encodeURIComponent(partner.username)}`
+        )}&user2=${encodeURIComponent(partner.username)}`,
+        {
+          headers: getAuthHeaders(),
+        }
       );
       const data = res.ok ? await res.json() : [];
       const decrypted = await Promise.all(
@@ -327,7 +351,7 @@ export default function Chat() {
 
       await fetch("/api/messages/mark-seen", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
           user1: username,
           user2: partner.username,
@@ -355,12 +379,13 @@ export default function Chat() {
     try {
       await fetch("/api/messages/mark-seen", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
           user1: username,
           user2: user.username,
         }),
       });
+
 
       socket?.emit("messages:seen", {
         from: user.username,
@@ -370,10 +395,11 @@ export default function Chat() {
       console.error("mark-seen failed:", err);
     }
 
-    // Ensure a session exists for this pair; if not, create it
-    const sessionId = `${username}:${user.username}`;
+    // Ensure a session exists for this pair; if not, create it using canonical session ID (H4 fix)
+    const sessionId = canonicalSessionId(username, user.username);
     try {
-      const mk = await ensureMasterKey(sessionId).catch(() => null);
+      const activeVersion = getCurrentKeyVersion(sessionId);
+      const mk = await ensureMasterKey(sessionId, activeVersion).catch(() => null);
       if (!mk) {
         await createAndUploadSession({ sessionId, participants: [username, user.username], keyVersion: 1 });
         startRotation(sessionId, [username, user.username], 300000);
@@ -403,21 +429,25 @@ export default function Chat() {
     scrollToBottom(true);
 
     try {
-      const sessionId = `${username}:${selectedUser.username}`;
+      const sessionId = canonicalSessionId(username, selectedUser.username);
+      const keyVersion = getCurrentKeyVersion(sessionId); // Dynamic key version (H1 fix)
       const messageIndex = Date.now();
       const payload = await encryptMessagePayload({
         sessionId,
-        keyVersion: 1,
+        keyVersion,
         messageIndex,
         plaintext: trimmed,
-        participants: [username, selectedUser.username], // important for auto-creation if missing
+        participants: [username, selectedUser.username],
       });
 
+      const token = sessionStorage.getItem("token");
       const res = await fetch("/api/message", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: token ? `Bearer ${token}` : "",
+        },
         body: JSON.stringify({
-          senderUsername: username,
           receiverUsername: selectedUser.username,
           sessionId: payload.sessionId,
           messageIndex: payload.messageIndex,
@@ -431,6 +461,7 @@ export default function Chat() {
       console.error("handleSend error:", err);
     }
   };
+
 
   useEffect(() => {
     const t = setTimeout(() => scrollToBottom(true), 40);
