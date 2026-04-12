@@ -2,16 +2,17 @@
 import { useState, useEffect, useRef } from 'react';
 
 const DB_NAME = 'KrytaSecureDB';
-const STORE_NAME = 'keys'; // dynamic store name (same as before)
+const STORE_NAME = 'keys';
 
 export default function useCrypto(username = 'sk_key', key = 'default_password') {
   const [isReady, setIsReady] = useState(false);
   const dbRef = useRef(null);
 
-  // ---------- WebCrypto helpers (unchanged) ----------
-  async function encryptData(text, password) {
+  // ---------- WebCrypto helpers (Fixes M1: per-user random salts) ----------
+  async function encryptData(text, password, customSalt) {
     const encoder = new TextEncoder();
     const data = encoder.encode(text);
+    const salt = customSalt || crypto.getRandomValues(new Uint8Array(16));
 
     const keyMaterial = await crypto.subtle.importKey(
       'raw',
@@ -24,7 +25,7 @@ export default function useCrypto(username = 'sk_key', key = 'default_password')
     const derivedKey = await crypto.subtle.deriveKey(
       {
         name: 'PBKDF2',
-        salt: encoder.encode('some_salt'),
+        salt: salt,
         iterations: 100000,
         hash: 'SHA-256'
       },
@@ -39,13 +40,18 @@ export default function useCrypto(username = 'sk_key', key = 'default_password')
 
     return {
       iv: btoa(String.fromCharCode(...iv)),
-      ciphertext: btoa(String.fromCharCode(...new Uint8Array(encrypted)))
+      ciphertext: btoa(String.fromCharCode(...new Uint8Array(encrypted))),
+      salt: btoa(String.fromCharCode(...salt))
     };
   }
 
   async function decryptData(encrypted, password) {
     const encoder = new TextEncoder();
     const decoder = new TextDecoder();
+
+    const salt = encrypted.salt
+      ? Uint8Array.from(atob(encrypted.salt), c => c.charCodeAt(0))
+      : encoder.encode('some_salt'); // Backward compatibility fallback
 
     const keyMaterial = await crypto.subtle.importKey(
       'raw',
@@ -58,7 +64,7 @@ export default function useCrypto(username = 'sk_key', key = 'default_password')
     const derivedKey = await crypto.subtle.deriveKey(
       {
         name: 'PBKDF2',
-        salt: encoder.encode('some_salt'),
+        salt: salt,
         iterations: 100000,
         hash: 'SHA-256'
       },
@@ -76,18 +82,14 @@ export default function useCrypto(username = 'sk_key', key = 'default_password')
   }
 
   // ---------- WASM bootstrap: single global promise ----------
-  // window.__kyberWasmReady will be a Promise that resolves when runtime + init_kyber have run.
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
-    // If the promise already exists, nothing to do.
     if (window.__kyberWasmReady) {
-      // but ensure local state will become true once it resolves
       window.__kyberWasmReady.then(() => setIsReady(true)).catch(() => {});
       return;
     }
 
-    // Create the promise and store on window so all modules/components share it.
     window.__kyberWasmReady = new Promise((resolve, reject) => {
       let resolved = false;
 
@@ -107,27 +109,21 @@ export default function useCrypto(username = 'sk_key', key = 'default_password')
         reject(err);
       };
 
-      // Helper: attempt to call init_kyber when runtime is ready
       const callInitIfPresent = () => {
         try {
-          // Emscripten sometimes exposes a function pointer, sometimes you must ccall.
           if (window.Module && typeof window.Module._init_kyber === 'function') {
-            // direct C function binding present
             window.Module._init_kyber();
             onInitSuccess();
             return true;
           } else if (window.Module && typeof window.Module.ccall === 'function') {
-            // use ccall to invoke exported wrapper "init_kyber"
             try {
               window.Module.ccall('init_kyber', 'number', [], []);
               onInitSuccess();
               return true;
             } catch (e) {
               console.warn('useCrypto: ccall(init_kyber) threw:', e);
-              // fall through to failure path below
             }
           } else {
-            // Module present but init symbol not found yet
             return false;
           }
         } catch (e) {
@@ -137,28 +133,22 @@ export default function useCrypto(username = 'sk_key', key = 'default_password')
         return false;
       };
 
-      // If Module already exists and runtime already initialized, try calling init immediately.
       if (window.Module && window.Module.onRuntimeInitialized && window.Module.onRuntimeInitialized.__called) {
-        // Some builds mark an internal flag - try init now
         if (callInitIfPresent()) return;
       }
 
-      // If Module exists but not initialized, attach handler
       if (window.Module) {
         const previous = window.Module.onRuntimeInitialized;
         window.Module.onRuntimeInitialized = () => {
-          // mark that onRuntimeInitialized ran (useful for re-mounts)
           window.Module.onRuntimeInitialized.__called = true;
           if (typeof previous === 'function') {
             try { previous(); } catch (e) { console.warn('previous onRuntimeInitialized threw', e); }
           }
-          // try to call init_kyber
           if (!callInitIfPresent()) {
             onInitFailure(new Error('init_kyber not found after runtime init'));
           }
         };
       } else {
-        // Create Module with onRuntimeInitialized and inject script
         window.Module = {
           onRuntimeInitialized: () => {
             window.Module.onRuntimeInitialized.__called = true;
@@ -168,43 +158,32 @@ export default function useCrypto(username = 'sk_key', key = 'default_password')
           }
         };
 
-        // Append script only if not already appended
         const alreadyHasScript = !!document.querySelector('script[src="/kyber.js"]');
         if (!alreadyHasScript) {
           const script = document.createElement('script');
           script.src = '/kyber.js';
           script.async = true;
           script.onload = () => {
-            // Emscripten may run onRuntimeInitialized automatically; nothing to do here
             console.log('useCrypto: wasm script loaded');
-            // If runtime already ran before setting onRuntimeInitialized, Emscripten will call it synchronously.
           };
           script.onerror = (e) => onInitFailure(new Error('Failed to load kyber.js: ' + e?.message));
           document.body.appendChild(script);
         } else {
-          // script exists but Module didn't — wait for onRuntimeInitialized path above
           console.log('useCrypto: found existing /kyber.js script; waiting for runtime init');
         }
       }
 
-      // Safety timeout: if nothing happens within X seconds, reject
-      const timeout = setTimeout(() => {
+      setTimeout(() => {
         onInitFailure(new Error('WASM init timeout'));
       }, 15000);
-
-      // When promise resolves/rejects we clear the timeout
-      // (resolve/reject handlers already handle setIsReady)
     }).catch((e) => {
-      // keep window.__kyberWasmReady as a rejected promise so callers can inspect it if needed
       console.error('useCrypto: window.__kyberWasmReady rejected', e);
       throw e;
     });
 
-    // When global promise resolves, mark local state
     window.__kyberWasmReady.then(() => setIsReady(true)).catch(() => setIsReady(false));
   }, []);
 
-  // Helper to wait for global wasm readiness; callers will await this.
   async function ensureWasm() {
     if (isReady) return true;
     if (typeof window === 'undefined') throw new Error('No window');
@@ -212,7 +191,7 @@ export default function useCrypto(username = 'sk_key', key = 'default_password')
     return window.__kyberWasmReady;
   }
 
-  // ---------- IndexedDB helpers (unchanged) ----------
+  // ---------- IndexedDB helpers ----------
   const getDB = () => {
     if (dbRef.current) return Promise.resolve(dbRef.current);
 
@@ -265,10 +244,10 @@ export default function useCrypto(username = 'sk_key', key = 'default_password')
   };
 
   // ---------- Identity Management ----------
-  const generateIdentity = async () => {
+  const generateIdentity = async (overrideKey) => {
     await ensureWasm();
+    const secretPass = overrideKey || key;
 
-    // call wrapper to generate keys
     if (typeof window.Module.ccall === 'function') {
       window.Module.ccall('generate_keypair', 'number', [], []);
     } else if (typeof window.Module._generate_keypair === 'function') {
@@ -280,36 +259,60 @@ export default function useCrypto(username = 'sk_key', key = 'default_password')
     const pkBytes = getWasmData('get_pk_ptr', 'get_pk_len');
     const skBytes = getWasmData('get_sk_ptr', 'get_sk_len');
 
-    const encryptedSk = await encryptData(String.fromCharCode(...skBytes), key);
+    const encryptedSk = await encryptData(String.fromCharCode(...skBytes), secretPass);
     await saveLocalKey(username, encryptedSk);
+
+    // Immediately zeroize raw secret key bytes in WASM RAM after generation
+    wipeWasmIdentity();
 
     return Array.from(pkBytes);
   };
 
-  const loadIdentity = async () => {
+  const wipeWasmIdentity = () => {
+    if (typeof window !== 'undefined' && window.Module && typeof window.Module.ccall === 'function') {
+      try {
+        const skPtr = window.Module.ccall('get_sk_ptr', 'number', [], []);
+        const skLen = window.Module.ccall('get_sk_len', 'number', [], []);
+        if (skPtr && skLen && window.Module.HEAPU8) {
+          window.Module.HEAPU8.fill(0, skPtr, skPtr + skLen);
+        }
+      } catch (e) {
+        console.warn('[useCrypto] wipeWasmIdentity failed:', e);
+      }
+    }
+  };
+
+  const loadIdentity = async (overrideKey) => {
     await ensureWasm();
+    const secretPass = overrideKey || key;
 
     const encryptedSk = await getLocalKey(username);
     if (!encryptedSk) return false;
 
     let skString;
     try {
-      skString = await decryptData(encryptedSk, key);
+      skString = await decryptData(encryptedSk, secretPass);
     } catch (e) {
       console.warn('[useCrypto] decryptData returned null (wrong password or corrupted data)', e);
       return false;
     }
 
     const skBytes = Uint8Array.from(skString, c => c.charCodeAt(0));
+    
+    // Bounds check skBytes length before writing into WASM memory
+    const expectedSkLen = window.Module.ccall('get_sk_len', 'number', [], []);
+    if (skBytes.length !== expectedSkLen) {
+      throw new Error(`Invalid secret key length: got ${skBytes.length}, expected ${expectedSkLen}`);
+    }
+
     const skPtr = window.Module.ccall('get_sk_ptr', 'number', [], []);
     window.Module.HEAPU8.set(skBytes, skPtr);
 
-    // if there's a set_secret_key cwrap/ccall wrapper, call it (you had set_secret_key before)
     if (typeof window.Module.ccall === 'function') {
       try {
         window.Module.ccall('set_secret_key', null, ['number'], [skPtr]);
       } catch (e) {
-        // If set_secret_key doesn't exist, ignore
+        // Ignore if set_secret_key wrapper is omitted
       }
     } else if (typeof window.Module._set_secret_key === 'function') {
       window.Module._set_secret_key(skPtr);
@@ -318,7 +321,7 @@ export default function useCrypto(username = 'sk_key', key = 'default_password')
     return true;
   };
 
-  // ---------- Sessions ----------
+  // ---------- Sessions (Fixes C3: WASM memory heap bounds check) ----------
   const createSession = async (recipientPkArray) => {
     await ensureWasm();
 
@@ -341,6 +344,14 @@ export default function useCrypto(username = 'sk_key', key = 'default_password')
     await ensureWasm();
 
     const ct = new Uint8Array(ciphertextArray);
+
+    // Validate length against WASM buffer size to prevent buffer overflow (C3 fix)
+    const expectedCtLen = window.Module.ccall('get_ct_len', 'number', [], []);
+
+    if (ct.length !== expectedCtLen) {
+      throw new Error(`Invalid KEM ciphertext length: got ${ct.length}, expected ${expectedCtLen}`);
+    }
+
     const ctPtr = window.Module.ccall('get_ct_ptr', 'number', [], []);
     window.Module.HEAPU8.set(ct, ctPtr);
 
@@ -350,14 +361,15 @@ export default function useCrypto(username = 'sk_key', key = 'default_password')
     return getWasmData('get_ss_ptr', 'get_ss_len');
   };
 
-  // Return same API
   return {
     isReady,
     generateIdentity,
     loadIdentity,
+    wipeWasmIdentity,
     createSession,
     decryptSession,
-    // helpful for debugging:
     _ensureWasm: ensureWasm
   };
 }
+
+
