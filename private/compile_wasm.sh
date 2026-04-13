@@ -2,8 +2,8 @@
 set -e # Stop script immediately on error
 
 # Define paths (Updated to your specific location)
-LIBOQS_INCLUDE_DIR="/home/lohithkadiyala/oqs-wasm/include"
-LIBOQS_LIB_DIR="/home/lohithkadiyala/oqs-wasm/lib"
+LIBOQS_INCLUDE_DIR="/home/lohithkadiyala/liboqs-wasm-mlkem512/include"
+LIBOQS_LIB_DIR="/home/lohithkadiyala/liboqs-wasm-mlkem512/lib"
 
 # --- Debug Checks ---
 echo "[1/4] Checking file paths..."
