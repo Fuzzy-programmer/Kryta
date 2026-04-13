@@ -18,13 +18,15 @@ export default function useSocket(username) {
 
     // Initialize socket once per user session
     if (!socketRef.current) {
+      const token = typeof window !== "undefined" ? sessionStorage.getItem("token") : null;
       const socket = io({
-        auth: { username },
+        auth: { token, username },
         reconnection: true,
         reconnectionAttempts: 10,
         reconnectionDelay: 1000,
         timeout: 15000,
       });
+
 
       socketRef.current = socket;
 
