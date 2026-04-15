@@ -20,9 +20,11 @@ export default async function handler(req, res) {
 
   const { method } = req;
 
-  // BUG-05 & BUG-11 FIX: Require JWT authentication for GET and PATCH methods.
+  // BUG-05 FIX: Require JWT authentication for GET (user list).
   // POST (register) and PUT (login) remain public by necessity.
-  if (method === "GET" || method === "PATCH") {
+  // PATCH (password change) uses currentPassword proof instead of JWT,
+  // since users on /forgot_password are not logged in.
+  if (method === "GET") {
     try {
       req.auth = requireAuth(req);
     } catch (err) {
