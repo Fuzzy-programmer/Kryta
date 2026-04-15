@@ -149,13 +149,16 @@ export default async function handler(req, res) {
         // Fetch all users except password
         const users = await User.find(filter).select("-password").lean();
 
-        // Merge socket presence
+        // Merge socket presence (check both in-memory map and MongoDB persistent status)
         const presence = getPresenceSnapshot();
         const merged = users.map((u) => ({
           ...u,
-          online: !!presence[u.username],
-          socketId: presence[u.username] || null,
+          online: !!presence[u.username] || u.online === true,
+          socketId: presence[u.username] || u.socketId || null,
         }));
+
+
+
 
         // Sort online users first for better UX
         merged.sort((a, b) => b.online - a.online);
