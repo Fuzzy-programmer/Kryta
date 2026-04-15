@@ -1,8 +1,11 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { io } from "socket.io-client";
 
 export default function useSocket(username) {
   const socketRef = useRef(null);
+  // BUG-07 FIX: Add state trigger so component re-renders when socket connects.
+  // useRef alone doesn't cause re-renders, so socket was null on first render.
+  const [socketReady, setSocketReady] = useState(false);
 
   // Event callback refs
   const onUsersChangedRef = useRef(null);
@@ -29,6 +32,8 @@ export default function useSocket(username) {
 
 
       socketRef.current = socket;
+      // BUG-07 FIX: Trigger re-render so returned socket value is non-null
+      setSocketReady(true);
 
       // ✅ Connection established
       socket.on("connect", () => {
@@ -95,6 +100,7 @@ export default function useSocket(username) {
       if (socketRef.current) {
         socketRef.current.disconnect();
         socketRef.current = null;
+        setSocketReady(false);
       }
     };
   }, [username]);

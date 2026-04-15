@@ -4,6 +4,7 @@ import jwt from "jsonwebtoken";
 import User from "../../models/Users";
 import { getIO, getPresenceSnapshot } from "../../lib/socket";
 import { getJwtSecret } from "../../lib/env";
+import { requireAuth } from "../../lib/auth";
 
 function escapeRegex(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -18,6 +19,16 @@ export default async function handler(req, res) {
   }
 
   const { method } = req;
+
+  // BUG-05 & BUG-11 FIX: Require JWT authentication for GET and PATCH methods.
+  // POST (register) and PUT (login) remain public by necessity.
+  if (method === "GET" || method === "PATCH") {
+    try {
+      req.auth = requireAuth(req);
+    } catch (err) {
+      return res.status(err.statusCode || 401).json({ message: err.message });
+    }
+  }
 
   switch (method) {
     /**

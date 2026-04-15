@@ -95,7 +95,6 @@ export default function Chat() {
     init();
   }, [router]);
 
-
   // Once derivedKey and wasm are ready, load local secret key into WASM (so decapsulation works)
   useEffect(() => {
     if (!username || !derivedKey) return;
@@ -105,12 +104,15 @@ export default function Chat() {
     (async () => {
       try {
         const loaded = await loadIdentity(derivedKey); // uses the derivedKey passed to the hook
+        // BUG-12 FIX: Check cancelled flag after async operation completes
+        if (cancelled) return;
         if (loaded) {
           console.log("[chat] loadIdentity succeeded — secret key loaded into WASM");
         } else {
           console.warn("[chat] loadIdentity returned false — secret key missing or wrong local key");
         }
       } catch (err) {
+        if (cancelled) return;
         console.error("[chat] loadIdentity error:", err);
       }
     })();
@@ -119,6 +121,9 @@ export default function Chat() {
       cancelled = true;
     };
   }, [username, derivedKey, cryptoReady, loadIdentity]);
+
+
+
 
   const scrollToBottom = (smooth = true) =>
     messagesEndRef.current?.scrollIntoView({
@@ -402,14 +407,17 @@ function getAuthHeaders(extra = {}) {
       const mk = await ensureMasterKey(sessionId, activeVersion).catch(() => null);
       if (!mk) {
         await createAndUploadSession({ sessionId, participants: [username, user.username], keyVersion: 1 });
-        startRotation(sessionId, [username, user.username], 300000);
       }
+      // BUG-02 FIX: Start rotation for ALL sessions (new and existing), not just new ones.
+      // Previously this was inside the if(!mk) block, so existing sessions never got rotation.
+      startRotation(sessionId, [username, user.username], 300000);
     } catch (e) {
       console.warn("session init error:", e);
     }
 
     await fetchChatHistory(user);
   };
+
 
   // 📨 Send Message
   const handleSend = async (text) => {

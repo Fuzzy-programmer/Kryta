@@ -1,5 +1,5 @@
 // hooks/useSessionManager.js
-import { useRef, useEffect } from "react";
+import { useRef, useEffect, useCallback } from "react";
 import useCrypto from "./useCrypto";
 import {
   hkdf,
@@ -139,8 +139,15 @@ export default function useSessionManager({ username }) {
         currentVersions.current.set(sessionId, s.keyVersion);
       }
 
-      const encEntry = s.enc[username] || (s.enc.get && s.enc.get(username));
+      // BUG-03 FIX: Look up enc entry using versioned key format first (e.g., "alice:v2"),
+      // then fall back to unversioned key (e.g., "alice") for backward compatibility
+      // with sessions created before rotation.
+      const encMap = s.enc instanceof Map ? Object.fromEntries(s.enc) : s.enc;
+      const versionedKey = `${username}:v${keyVersion}`;
+      const encEntry = encMap[versionedKey] || encMap[username] || null;
       if (!encEntry) return null;
+
+
 
       if (!encEntry.kem_ct || !encEntry.enc_master?.iv || !encEntry.enc_master?.ciphertext) {
         return null;
@@ -197,7 +204,8 @@ export default function useSessionManager({ username }) {
     };
   };
 
-  const decryptMessagePayload = async (msg) => {
+  // BUG-04 FIX: Wrap decryptMessagePayload in useCallback for stable reference
+  const decryptMessagePayload = useCallback(async (msg) => {
     try {
       const { sessionId, keyVersion = 1, messageIndex, iv, ciphertext } = msg;
       const masterKey = await ensureMasterKey(sessionId, keyVersion);
@@ -212,7 +220,7 @@ export default function useSessionManager({ username }) {
       console.error("[useSessionManager] decryptMessagePayload error", err);
       return null;
     }
-  };
+  }, [username]);
 
   const startRotation = (sessionId, participants, intervalMs = 300000) => {
     stopRotation(sessionId);

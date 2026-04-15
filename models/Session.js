@@ -13,7 +13,9 @@ const encEntrySchema = new mongoose.Schema(
 const sessionSchema = new mongoose.Schema({
   sessionId: { type: String, required: true, unique: true },
   participants: { type: [String], required: true },
-  enc: { type: Map, of: encEntrySchema }, // map username -> encEntry
+  // BUG-03 FIX: Use Mixed type to support both unversioned keys (e.g., "alice")
+  // for initial sessions and versioned keys (e.g., "alice:v2") for rotated sessions.
+  enc: { type: mongoose.Schema.Types.Mixed, default: {} },
   keyVersion: { type: Number, default: 1 },
   createdAt: { type: Date, default: Date.now },
   expiresAt: { type: Date, default: null },

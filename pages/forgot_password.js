@@ -76,8 +76,75 @@ export default function ForgotPassword() {
           });
 
           if (record && record.ciphertext) {
-            // Decrypt with old key, re-encrypt with new key
-            // Update sessionStorage if logged in as current user
+            // BUG-01 FIX: Actually decrypt the private key with the old password
+            // and re-encrypt it with the new password.
+
+            // --- Decrypt with old key ---
+            const oldSalt = record.salt
+              ? Uint8Array.from(atob(record.salt), (c) => c.charCodeAt(0))
+              : new TextEncoder().encode("some_salt"); // backward compat fallback
+
+            const oldKeyMaterial = await crypto.subtle.importKey(
+              "raw",
+              new TextEncoder().encode(oldKey),
+              { name: "PBKDF2" },
+              false,
+              ["deriveKey"]
+            );
+            const oldDerivedKey = await crypto.subtle.deriveKey(
+              { name: "PBKDF2", salt: oldSalt, iterations: 100000, hash: "SHA-256" },
+              oldKeyMaterial,
+              { name: "AES-GCM", length: 256 },
+              false,
+              ["decrypt"]
+            );
+            const oldIv = Uint8Array.from(atob(record.iv), (c) => c.charCodeAt(0));
+            const oldCt = Uint8Array.from(atob(record.ciphertext), (c) => c.charCodeAt(0));
+            const plainSkBuf = await crypto.subtle.decrypt(
+              { name: "AES-GCM", iv: oldIv },
+              oldDerivedKey,
+              oldCt
+            );
+            const plainSkString = new TextDecoder().decode(plainSkBuf);
+
+            // --- Re-encrypt with new key ---
+            const newSalt = crypto.getRandomValues(new Uint8Array(16));
+            const newKeyMaterial = await crypto.subtle.importKey(
+              "raw",
+              new TextEncoder().encode(newKey),
+              { name: "PBKDF2" },
+              false,
+              ["deriveKey"]
+            );
+            const newDerivedKey = await crypto.subtle.deriveKey(
+              { name: "PBKDF2", salt: newSalt, iterations: 100000, hash: "SHA-256" },
+              newKeyMaterial,
+              { name: "AES-GCM", length: 256 },
+              false,
+              ["encrypt"]
+            );
+            const newIv = crypto.getRandomValues(new Uint8Array(12));
+            const reEncrypted = await crypto.subtle.encrypt(
+              { name: "AES-GCM", iv: newIv },
+              newDerivedKey,
+              new TextEncoder().encode(plainSkString)
+            );
+
+            // Store re-encrypted record back into IndexedDB
+            const reWrapped = {
+              iv: btoa(String.fromCharCode(...newIv)),
+              ciphertext: btoa(String.fromCharCode(...new Uint8Array(reEncrypted))),
+              salt: btoa(String.fromCharCode(...newSalt)),
+            };
+
+            await new Promise((resolve, reject) => {
+              const writeTx = db.transaction("keys", "readwrite");
+              const writeStore = writeTx.objectStore("keys");
+              const putReq = writeStore.put(reWrapped, username.trim());
+              putReq.onsuccess = () => resolve();
+              putReq.onerror = () => reject(putReq.error);
+            });
+
             sessionStorage.setItem("derivedKey", newKey);
             console.log("🔐 Local private key re-wrapped with new password!");
           }

@@ -51,7 +51,10 @@ export default function UserList({
       return;
     }
 
-    const regex = new RegExp(searchTerm, "i");
+    // BUG-10 FIX: Escape special regex characters before constructing RegExp
+    // to prevent SyntaxError when user types characters like [ ( * etc.
+    const escaped = searchTerm.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const regex = new RegExp(escaped, "i");
     const matched = allUsers.filter((u) => regex.test(u.username));
     setFilteredUsers(matched);
     setShowSuggestions(matched.length > 0);

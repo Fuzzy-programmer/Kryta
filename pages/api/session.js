@@ -35,18 +35,22 @@ export default async function handler(req, res) {
       const isRotation = payload.isRotation === true || keyVersion > 1;
 
       if (isRotation) {
-        // Legitimate key rotation update
+        // BUG-03 FIX: Store enc entries with versioned keys (e.g., "alice:v2") so that
+        // previous key versions are preserved and historical messages remain decryptable.
+        // The enc map key format is: `{participant}:v{keyVersion}`.
+        const setOps = { keyVersion, participants: payload.participants };
+        for (const [participant, entry] of Object.entries(payload.enc)) {
+          setOps[`enc.${participant}:v${keyVersion}`] = entry;
+        }
         const s = await Session.findOneAndUpdate(
           { sessionId: payload.sessionId },
-          {
-            participants: payload.participants,
-            enc: payload.enc,
-            keyVersion,
-          },
+          { $set: setOps },
           { new: true, upsert: true }
         );
         return res.status(200).json({ ok: true, session: s, rotated: true });
       }
+
+
 
       // Initial creation: try to create exclusively to prevent race condition overwrites (H6 fix)
       try {

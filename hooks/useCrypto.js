@@ -1,5 +1,5 @@
 // hooks/useCrypto.js
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 
 const DB_NAME = 'KrytaSecureDB';
 const STORE_NAME = 'keys';
@@ -268,7 +268,8 @@ export default function useCrypto(username = 'sk_key', key = 'default_password')
     return Array.from(pkBytes);
   };
 
-  const wipeWasmIdentity = () => {
+  // BUG-04 FIX: Wrap wipeWasmIdentity in useCallback for stable reference
+  const wipeWasmIdentity = useCallback(() => {
     if (typeof window !== 'undefined' && window.Module && typeof window.Module.ccall === 'function') {
       try {
         const skPtr = window.Module.ccall('get_sk_ptr', 'number', [], []);
@@ -280,9 +281,10 @@ export default function useCrypto(username = 'sk_key', key = 'default_password')
         console.warn('[useCrypto] wipeWasmIdentity failed:', e);
       }
     }
-  };
+  }, []);
 
-  const loadIdentity = async (overrideKey) => {
+  // BUG-04 FIX: Wrap loadIdentity in useCallback to provide stable reference
+  const loadIdentity = useCallback(async (overrideKey) => {
     await ensureWasm();
     const secretPass = overrideKey || key;
 
@@ -297,7 +299,11 @@ export default function useCrypto(username = 'sk_key', key = 'default_password')
       return false;
     }
 
+
+    if (!skString) return false;
+
     const skBytes = Uint8Array.from(skString, c => c.charCodeAt(0));
+
     
     // Bounds check skBytes length before writing into WASM memory
     const expectedSkLen = window.Module.ccall('get_sk_len', 'number', [], []);
@@ -319,7 +325,7 @@ export default function useCrypto(username = 'sk_key', key = 'default_password')
     }
 
     return true;
-  };
+  }, [isReady, username]);
 
   // ---------- Sessions (Fixes C3: WASM memory heap bounds check) ----------
   const createSession = async (recipientPkArray) => {
